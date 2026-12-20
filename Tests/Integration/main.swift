@@ -1,5 +1,15 @@
 import AppKit
 
+let samples = [
+    ("https://www.tiktok.com/@demo/video/123?_t=abc&_r=1&keep=42#ok",
+     "https://www.tiktok.com/@demo/video/123?keep=42#ok"),
+    ("https://cdn.example.org/file?utm_source=abc&X-Amz-Signature=example",
+     "https://cdn.example.org/file?utm_source=abc&X-Amz-Signature=example"),
+    ("https://www.google.com/url?q=https%3A%2F%2Fexample.org%2F%3Futm_medium%3Demail%26keep%3D1",
+     "https://example.org/?keep=1")
+]
+let originalText = "  Sample 👋\n"
+
 // This helper has no windows, never becomes the active app and reads only a
 // generated named pasteboard. The test driver targets only its own child PID.
 final class Receiver: NSObject {
@@ -9,11 +19,14 @@ final class Receiver: NSObject {
     @objc func nativePaste() { verify(plain: true) }
     @objc func regularPaste() { verify(plain: false) }
     func verify(plain: Bool) {
+        let expected = received < 2 ? originalText : samples[received - 2].1
         guard plain == (received == 0),
               (board.data(forType: .html) != nil) == plain,
-              board.string(forType: .string) == "  Sample 👋\n" else { exit(2) }
+              board.string(forType: .string) == expected else { exit(2) }
         received += 1
-        if received == 2 { exit(0) }
+        print("received")
+        fflush(stdout)
+        if received == 2 + samples.count { exit(0) }
     }
 }
 if CommandLine.arguments.count > 1 {
@@ -35,13 +48,21 @@ if CommandLine.arguments.count > 1 {
 let board = NSPasteboard.withUniqueName()
 defer { board.releaseGlobally() }
 let item = NSPasteboardItem()
-item.setString("  Sample 👋\n", forType: .string)
+item.setString(originalText, forType: .string)
 item.setString("<b>Sample</b>", forType: .html)
 board.writeObjects([item])
 let child = Process()
 child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
 child.arguments = [board.name.rawValue]
+let acknowledgments = Pipe()
+child.standardOutput = acknowledgments
 try child.run()
+func waitForPaste() {
+    guard !acknowledgments.fileHandleForReading.availableData.isEmpty else {
+        print("Receiver did not acknowledge paste")
+        exit(7)
+    }
+}
 defer { if child.isRunning { child.terminate() } }
 var actions = PasteCommands(pid: child.processIdentifier)
 for _ in 0..<25 where actions.plain == nil {
@@ -53,13 +74,23 @@ guard let native = actions.plain, let regular = actions.regular else {
     exit(1)
 }
 guard PasteCommands.invoke(native) else { exit(5) }
-Thread.sleep(forTimeInterval: 0.1)
+waitForPaste()
 let clipboard = Clipboard(board)
 try clipboard.paste(ifCurrent: { child.isRunning }) { PasteCommands.invoke(regular) }
-child.waitUntilExit()
+waitForPaste()
 clipboard.restore()
-guard child.terminationStatus == 0, board.string(forType: .html) == "<b>Sample</b>" else {
-    print("Receiver failed: \(child.terminationStatus)")
+guard board.string(forType: .html) == "<b>Sample</b>" else {
+    print("Original formatting was not restored")
     exit(6)
 }
-print("Passed native and fallback paste into an isolated AppKit process.")
+for (input, _) in samples {
+    board.clearContents()
+    board.setString(input, forType: .string)
+    try clipboard.paste(cleanLinks: true, ifCurrent: { child.isRunning }) { PasteCommands.invoke(regular) }
+    waitForPaste()
+    clipboard.restore()
+    guard board.string(forType: .string) == input else { exit(8) }
+}
+child.waitUntilExit()
+guard child.terminationStatus == 0 else { exit(9) }
+print("Passed native paste, fallback paste, link cleanup and restoration in an isolated AppKit process.")

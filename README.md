@@ -10,6 +10,8 @@ I didn’t want to trust a third-party app with that much access just to paste s
 
 For example, `https://youtu.be/abc?si=tracking&t=42` becomes `https://youtu.be/abc?t=42`. You keep the timestamp.
 
+Plain only cleans standalone web links. It leaves common signed, login and payment links alone, and can unwrap a Google redirect with one explicit HTTPS destination. It never follows a link. If you need the exact URL, use **⌘V**.
+
 ## Privacy
 
 Plain runs locally. It doesn’t watch the clipboard in the background, keep a history, or make network requests.

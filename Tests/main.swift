@@ -80,4 +80,5 @@ try client.paste(cleanLinks: true, ifCurrent: { true }) {
 }
 client.restore()
 check(board.string(forType: .string) == url, "restore unedited URL")
+verifyLinks(check)
 print("Passed \(passed) checks using a private pasteboard.")
