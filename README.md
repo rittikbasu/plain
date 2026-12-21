@@ -16,7 +16,9 @@ Plain only cleans standalone web links. It leaves common signed, login and payme
 
 Plain runs locally. It doesn’t watch the clipboard in the background, keep a history, or make network requests.
 
-It uses the destination app’s paste command when it can. Sometimes it has to put clean text on the clipboard for about half a second. It restores the original unless you’ve copied something else in the meantime.
+It uses the destination app’s paste command when it can. Sometimes it temporarily puts clean text on the clipboard. Plain restores the original shortly after the first read, or after two seconds if nothing reads it. A clipboard manager can trigger that first read too. During that brief window, ⌘V can paste the clean version.
+
+If you copy something new, Plain leaves it alone. If restoration fails twice, Plain keeps the original in memory and offers to retry.
 
 ## Build it
 

@@ -21,6 +21,7 @@ final class Plain: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: ["cleanLinks": true])
+        clipboard.onRestoreFailure = { [weak self] in self?.recoverClipboard() }
         menu.delegate = self
         menu.autoenablesItems = false
         status.menu = menu
@@ -123,15 +124,42 @@ final class Plain: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
+    private var recovering = false
+
+    private func recoverClipboard() {
+        guard !recovering else { return }
+        recovering = true
+        defer { recovering = false }
+        let alert = NSAlert()
+        alert.messageText = "Plain couldn’t restore the clipboard"
+
+        alert.addButton(withTitle: "Retry")
+        alert.addButton(withTitle: "Discard")
+        repeat {
+            let result = clipboard.restoredTextOnly ? "Only the original text was restored." : "The clipboard may be empty."
+            alert.informativeText = result + " Retry to restore all formats. Discard gives up the saved copy."
+            if alert.runModal() != .alertFirstButtonReturn {
+                clipboard.discard()
+                return
+            }
+        } while !clipboard.restore()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !recovering else { return .terminateCancel }
+        if !clipboard.restore() { recoverClipboard() }
+        return .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        clipboard.restore()
         if let quittingObserver { NSWorkspace.shared.notificationCenter.removeObserver(quittingObserver) }
     }
 
     @objc private func pasteFromMenu() {
         guard let target = Destination() else { return }
+        let version = NSPasteboard.general.changeCount
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(90)) { [weak self] in
-            if target.current { self?.paste() }
+            if target.current, NSPasteboard.general.changeCount == version { self?.paste() }
         }
     }
 
@@ -158,27 +186,39 @@ final class Plain: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private var detecting: (pid: pid_t, version: Int, presses: Int)?
+
     private func paste() {
-        guard let target = Destination() else { return }
+        guard !recovering, let target = Destination() else { return }
         guard target.hasAccess() else { explainAccess(target); return }
         guard target.current else { return }
-        if #available(macOS 15.4, *), cleanLinks {
-            // Ask the system only for a classification. Ordinary text can stay
-            // entirely inside the receiving app on the native menu path.
-            let version = NSPasteboard.general.changeCount
+        let version = NSPasteboard.general.changeCount
+        if #available(macOS 15.4, *), cleanLinks, !clipboard.isTemporary {
+            // Share classification across rapid presses without reading our own promised text.
+            if detecting?.pid == target.pid, detecting?.version == version {
+                detecting?.presses += 1
+                return
+            }
+            detecting = (target.pid, version, 1)
             Task { @MainActor in
                 let patterns = try? await NSPasteboard.general.detectedPatterns(for: [\.probableWebURL])
-                guard target.current, NSPasteboard.general.changeCount == version else { return }
-                self.deliver(to: target, removeTracking: patterns?.isEmpty != true)
+                guard let request = detecting, request.pid == target.pid, request.version == version else { return }
+                detecting = nil
+                for _ in 0..<request.presses {
+                    guard target.current, NSPasteboard.general.changeCount == version || clipboard.isTemporary else { return }
+                    deliver(to: target, removeTracking: patterns?.isEmpty != true)
+                }
             }
         } else {
+            detecting = nil
             deliver(to: target, removeTracking: cleanLinks)
         }
     }
 
     private func deliver(to target: Destination, removeTracking: Bool) {
+        let version = NSPasteboard.general.changeCount
         let commands = target.commands()
-        guard target.current else { return }
+        guard target.current, NSPasteboard.general.changeCount == version else { return }
         if !removeTracking, let plain = commands.plain, PasteCommands.invoke(plain) { return }
         guard commands.regular != nil || CGPreflightPostEventAccess() else { NSSound.beep(); return }
         do {

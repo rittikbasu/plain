@@ -17,7 +17,13 @@ final class Receiver: NSObject {
     var received = 0
     init(_ name: String) { board = NSPasteboard(name: .init(name)) }
     @objc func nativePaste() { verify(plain: true) }
-    @objc func regularPaste() { verify(plain: false) }
+    @objc func regularPaste() {
+        if received == 1 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { self.verify(plain: false) }
+        } else {
+            verify(plain: false)
+        }
+    }
     func verify(plain: Bool) {
         let expected = received < 2 ? originalText : samples[received - 2].1
         guard plain == (received == 0),
@@ -58,6 +64,11 @@ let acknowledgments = Pipe()
 child.standardOutput = acknowledgments
 try child.run()
 func waitForPaste() {
+    // Service promised data requests while the other process is reading.
+    var descriptor = pollfd(fd: acknowledgments.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+    while poll(&descriptor, 1, 0) == 0 {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+    }
     guard !acknowledgments.fileHandleForReading.availableData.isEmpty else {
         print("Receiver did not acknowledge paste")
         exit(7)
@@ -78,7 +89,7 @@ waitForPaste()
 let clipboard = Clipboard(board)
 try clipboard.paste(ifCurrent: { child.isRunning }) { PasteCommands.invoke(regular) }
 waitForPaste()
-clipboard.restore()
+RunLoop.current.run(until: Date().addingTimeInterval(0.35))
 guard board.string(forType: .html) == "<b>Sample</b>" else {
     print("Original formatting was not restored")
     exit(6)
@@ -88,7 +99,7 @@ for (input, _) in samples {
     board.setString(input, forType: .string)
     try clipboard.paste(cleanLinks: true, ifCurrent: { child.isRunning }) { PasteCommands.invoke(regular) }
     waitForPaste()
-    clipboard.restore()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.35))
     guard board.string(forType: .string) == input else { exit(8) }
 }
 child.waitUntilExit()

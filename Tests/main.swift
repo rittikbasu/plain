@@ -28,8 +28,15 @@ try client.paste(ifCurrent: { true }) {
     check(view.string == text, "received text")
     return true
 }
+RunLoop.current.run(until: Date().addingTimeInterval(0.02))
 try client.paste(ifCurrent: { true }) { true }
-RunLoop.current.run(until: Date().addingTimeInterval(0.58))
+let unreadVersion = board.changeCount
+try client.paste(ifCurrent: { true }) { true }
+check(board.changeCount == unreadVersion, "rapid requests share an unread item")
+RunLoop.current.run(until: Date().addingTimeInterval(0.65))
+check(board.data(forType: .html) == nil, "previous read cannot restore a later paste")
+check(board.string(forType: .string) == text, "delayed repeat")
+RunLoop.current.run(until: Date().addingTimeInterval(0.35))
 check(board.string(forType: .html) == "<i>Example</i>", "restore after repeat")
 check(board.data(forType: .init("dev.plain.test")) == Data([0,42,9]), "restore custom bytes")
 copy(text)
@@ -81,4 +88,76 @@ try client.paste(cleanLinks: true, ifCurrent: { true }) {
 client.restore()
 check(board.string(forType: .string) == url, "restore unedited URL")
 verifyLinks(check)
+
+// Simulate failures at the write boundary using real pasteboard generations.
+var failures = Set<Int>()
+var writes = 0
+var warnings = 0
+let flaky = Clipboard(board) { pasteboard, item in
+    writes += 1
+    if failures.contains(writes) { return false }
+    return pasteboard.writeObjects([item])
+}
+flaky.onRestoreFailure = { warnings += 1 }
+copy(text)
+failures = [1]
+do {
+    try flaky.paste(ifCurrent: { true }) { fatalError("no paste after failed write") }
+    fatalError("expected failed setup")
+} catch Clipboard.Failure.writeFailed {}
+check(board.data(forType: .html) != nil && writes == 2, "failed setup rolls back")
+
+writes = 0
+failures = [2]
+try flaky.paste(ifCurrent: { true }) { true }
+check(flaky.restore() && writes == 3, "retry a transient failure on quit")
+check(board.data(forType: .init("dev.plain.test")) == Data([0,42,9]), "retry custom data")
+
+writes = 0
+failures = [2, 3]
+copy(url)
+try flaky.paste(cleanLinks: true, ifCurrent: { true }) {
+    check(board.string(forType: .string) == cleaned, "received cleaned text before failed restore")
+    return true
+}
+RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+check(warnings == 1 && writes == 3 && flaky.restoredTextOnly, "bounded retry and warning")
+check(board.string(forType: .string) == url, "original URL fallback")
+check(flaky.restore() && board.data(forType: .html) != nil, "manual retry recovers rich data")
+
+writes = 0
+do {
+    try flaky.paste(ifCurrent: { true }) { false }
+    fatalError("expected failed send")
+} catch Clipboard.Failure.changed {}
+check(warnings == 2, "failed rollback also alerts")
+copy("newest", rich: false)
+check(flaky.restore() && writes == 3 && board.string(forType: .string) == "newest", "retry respects new copy")
+
+copy(text)
+let interrupted = Clipboard(board) { _, _ in
+    copy("external", rich: false)
+    return false
+}
+do {
+    try interrupted.paste(ifCurrent: { true }) { fatalError("clipboard changed") }
+    fatalError("expected interrupted write")
+} catch Clipboard.Failure.writeFailed {}
+check(board.string(forType: .string) == "external", "new copy during write wins")
+
+copy(text)
+try client.paste(ifCurrent: { true }) { true }
+RunLoop.current.run(until: Date().addingTimeInterval(2.25))
+check(board.data(forType: .html) != nil, "restore even without a reader")
+
+let pair = [NSPasteboardItem(), NSPasteboardItem()]
+for item in pair { item.setString(text, forType: .string) }
+board.clearContents()
+check(board.writeObjects(pair), "copy multiple items")
+let before = board.changeCount
+do {
+    try client.paste(ifCurrent: { true }) { fatalError("multiple items") }
+    fatalError("expected refusal")
+} catch Clipboard.Failure.missingText {}
+check(board.changeCount == before, "multiple items untouched")
 print("Passed \(passed) checks using a private pasteboard.")
